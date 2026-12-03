@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>نافذة الميكروفون · الأستاذ الحي</title>
+<style>
+:root { --bg: #f6f3ec; --card: #fffdf8; --ink: #1f2a27; --muted: #5d6b66; --line: #ddd5c6; --accent: #1f6f5c; --rec: #c0392b; --ok: #2e9e5b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141a18; --card: #1c2421; --ink: #e8eee9; --muted: #9fb0a9; --line: #2e3a36; --accent: #4fc3a1; --rec: #e45b4b; --ok: #59c98a; } }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font-family: "Noto Kufi Arabic", "Segoe UI", Tahoma, sans-serif; display: flex; align-items: center; justify-content: center; padding: 16px; }
+main { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px 18px; display: flex; flex-direction: column; gap: 14px; text-align: center; }
+h1 { margin: 0; font-size: 17px; }
+#st { margin: 0; font-size: 14px; color: var(--muted); min-height: 1.6em; }
+#mic { width: 112px; height: 112px; margin: 4px auto; border-radius: 50%; border: 3px solid var(--accent); background: var(--card); color: var(--accent); font-size: 44px; cursor: pointer; }
+#mic:disabled { opacity: .45; cursor: default; }
+#mic.rec { background: var(--rec); border-color: var(--rec); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { #mic.rec { animation: none; } }
+@keyframes pulse { 50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--rec) 22%, transparent); } }
+#tx { min-height: 2.6em; margin: 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, var(--card)); font-size: 15px; line-height: 1.7; }
+label { display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 14px; cursor: pointer; }
+small { color: var(--muted); font-size: 12px; line-height: 1.8; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--line); margin-inline-end: 6px; vertical-align: middle; }
+.dot.on { background: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎙 نافذة الميكروفون</h1>
+  <p id="st"><span class="dot" id="dot"></span><span id="stt">أتصل بالبوابة…</span></p>
+  <button type="button" id="mic" disabled aria-label="ابدأ الاستماع">🎙</button>
+  <p id="tx" aria-live="polite"></p>
+  <label><input type="checkbox" id="conv"> محادثة صوتية مستمرة</label>
+  <small id="priv">هذه النافذة تستمع فقط وترسل النص إلى صفحة المقرر التي فتحتها، ولا تحفظ شيئًا. يحوّل متصفحك صوتك نصًّا: داخل جهازك إن دعم ذلك، وإلا عبر خدمة التعرّف في متصفحك (Google أو Microsoft أو Apple). أما الإجابة فيستخرجها الأستاذ من نص المقرر داخل جهازك.</small>
+</main>
+<script>
+/* «جسر الميكروفون» للبوابة 1.8.1. ملف مستقل بلا مكتبات ولا خادم، يُرفع مجانًا على GitHub Pages.
+   لماذا نافذة لا إطار؟ إطار Apps Script يمنع الميكروفون (Permissions policy)، وأي إطار داخله يرث المنع؛ أما هذه النافذة فصفحة مستقلة لها إذنها.
+   الأمان: لا يقبل إلا رسالة «مرحبًا» من النافذة التي فتحته (window.opener)، من مصدر في القائمة المسموحة، وبالرمز الذي في عنوانه (#n=)؛
+   ثم لا يرسل النص إلا إلى ذلك المصدر بعينه. */
+(function () {
+  'use strict';
+  // المصادر المسموحة: إطارات Apps Script (n-xxxx-script.googleusercontent.com) و script.google.com. أضف نطاقك هنا إن نشرت البوابة في مكان آخر.
+  var ALLOWED = [/^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/, /^https:\/\/script\.google\.com$/, /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/];
+  var nonce = (String(location.hash).match(/[#&]n=([a-z0-9]{8,80})/) || [])[1] || '';
+  try { history.replaceState(null, '', location.pathname); } catch (e) { /* لا بأس */ }   // لا يبقى الرمز ظاهرًا في العنوان
+  var parentOrigin = '', opener = window.opener, rec = null, busy = false, quiet = 0, fin = '', onDevice = false;
+  var $ = function (id) { return document.getElementById(id); };
+  var mic = $('mic'), conv = $('conv'), tx = $('tx');
+  function status(t, on) { $('stt').textContent = t; $('dot').className = 'dot' + (on ? ' on' : ''); }
+  function send(m) { if (!parentOrigin || !opener || opener.closed) { return; } m.lb = 'tv-mic'; m.n = nonce; try { opener.postMessage(m, parentOrigin); } catch (e) { /* أُغلقت */ } }
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+  if (!opener || !nonce) { status('افتح هذه النافذة من زر 🎙 في صفحة المقرر.'); return; }
+  if (!SR) { status('متصفحك لا يدعم التعرّف على الكلام. جرّب Chrome أو Edge أو Safari.'); return; }
+
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || d.lb !== 'tv-mic' || e.source !== opener || d.n !== nonce) { return; }
+    if (!parentOrigin) {
+      if (d.t !== 'hello' || !ALLOWED.some(function (r) { return r.test(e.origin); })) { return; }
+      parentOrigin = e.origin;
+      conv.checked = !!d.conv;
+      mic.disabled = false;
+      status('متصل بالأستاذ. اضغط الميكروفون وتحدّث.', true);
+      return;
+    }
+    if (e.origin !== parentOrigin) { return; }
+    if (d.t === 'busy') { busy = true; stop(true); status('الأستاذ يتكلم…', true); }
+    else if (d.t === 'done') { busy = false; status('متصل بالأستاذ.', true); if (conv.checked) { setTimeout(start, 350); } }
+    else if (d.t === 'listen') { busy = false; start(); }
+    else if (d.t === 'conv') { conv.checked = !!d.on; }
+  });
+  // «جاهز» بلا رمز ولا بيانات: الصفحة الأم تتحقق من مصدر هذه النافذة، ثم ترد بـ«مرحبًا» والرمز
+  try { opener.postMessage({ lb: 'tv-mic', t: 'ready' }, '*'); } catch (e) { status('تعذّر الاتصال بصفحة المقرر.'); }
+
+  async function deviceReady() {
+    var o = { langs: ['ar-SA'], processLocally: true };
+    try { if (typeof SR.available === 'function') { var v = String(await SR.available(o)); if (v === 'available') { return true; } if ((v === 'downloadable' || v === 'downloading') && typeof SR.install === 'function') { await SR.install(o); return true; } } } catch (e) { /* واجهة غير متاحة */ }
+    return false;
+  }
+  async function start() {
+    if (rec || busy || !parentOrigin) { return; }
+    onDevice = await deviceReady();
+    var r = new SR();
+    r.lang = 'ar-SA'; r.interimResults = true; r.maxAlternatives = 1;
+    if (onDevice) { try { r.processLocally = true; } catch (e) { /* قديم */ } }
+    fin = '';
+    r.onresult = function (e) {
+      var t = '';
+      for (var i = 0; i < e.results.length; i++) { t += e.results[i][0].transcript; if (e.results[i].isFinal) { fin = t; } }
+      tx.textContent = t; send({ t: 'interim', text: t.slice(0, 300) });
+    };
+    r.onerror = function (e) {
+      var w = String(e && e.error || '');
+      if (w === 'no-speech') { quiet++; }
+      else if (/not-allowed|service-not-allowed|audio-capture/.test(w)) { r.__stop = true; conv.checked = false; status('اسمح بالميكروفون لهذه النافذة من شريط العنوان، ثم اضغط مرة أخرى.'); }
+      else if (w === 'network') { r.__stop = true; conv.checked = false; status('التعرّف على الصوت يحتاج اتصالًا بالإنترنت في هذا المتصفح.'); }
+    };
+    r.onend = function () {
+      rec = null; mic.classList.remove('rec'); send({ t: 'state', s: 'idle' });
+      var said = (fin || tx.textContent || '').trim();
+      if (said && !r.__aborted) { quiet = 0; send({ t: 'final', text: said.slice(0, 300) }); status('أرسلتُ سؤالك إلى الأستاذ.', true); return; }
+      if (r.__stop || r.__aborted) { return; }
+      if (conv.checked) {
+        if (quiet >= 2) { conv.checked = false; quiet = 0; send({ t: 'conv', on: false }); status('أوقفتُ المحادثة لأنني لم أسمع شيئًا. اضغط الميكروفون لتعود.', true); }
+        else { setTimeout(start, 400); }
+      } else { status('متصل بالأستاذ.', true); }
+    };
+    rec = r; tx.textContent = '';
+    mic.classList.add('rec'); status(onDevice ? 'أسمعك (داخل جهازك)…' : 'أسمعك…', true); send({ t: 'state', s: 'listening' });
+    try { r.start(); } catch (e) { rec = null; mic.classList.remove('rec'); status('تعذّر تشغيل الميكروفون.'); }
+  }
+  function stop(abort) { if (!rec) { return; } try { if (abort) { rec.__aborted = true; rec.abort(); } else { rec.stop(); } } catch (e) { /* انتهى */ } }
+  mic.addEventListener('click', function () { if (rec) { conv.checked = false; send({ t: 'conv', on: false }); stop(false); } else { busy = false; start(); } });
+  conv.addEventListener('change', function () { send({ t: 'conv', on: conv.checked }); if (conv.checked && !rec && !busy) { start(); } });
+  window.addEventListener('beforeunload', function () { stop(true); send({ t: 'state', s: 'idle' }); });
+})();
+</script>
+</body>
+</html>
